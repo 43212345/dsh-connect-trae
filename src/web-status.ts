@@ -40,9 +40,12 @@ import {
   TRAE_REGION_PARAM,
   TRAE_TRANSFER_PATH,
   TRAE_USAGE_PATH,
+  TRAE_WEB_LOGIN_PATH,
   fastDetailOf,
   transferActionOf,
+  webLoginActionOf,
 } from './status-paths.ts'
+import type { WebLoginPollResult, WebLoginStartResult } from './web-login.ts'
 import { mergeTransferRecords, parseTransferFile, previewTransferFile, traeTransferRecordOf } from './transfer.ts'
 import type { TraeTransferRecord } from './transfer.ts'
 import type { TraePoolPreferences, TraeWebAccount, TraeWebAccountCredit, TraeWebAccountState, TraeWebCheckin, TraeWebCreditAlternative, TraeWebCreditExpiry, TraeWebCredits, TraeWebExpiringCredits, TraeWebPool, TraeWebPoolAccount, TraeWebPoolOutcome, TraeWebUsage, TraeWebPayStatus, TraePoolCheckinRowView, TraePoolTestRowView } from './status-paths.ts'
@@ -155,6 +158,15 @@ export interface TraeUsageRouteOptions {
    * complete usage answer with no `pool` field.
    */
   pool?: TraePoolDeps
+  /**
+   * Browser sign-in (authorization page + loopback callback). Optional: a host
+   * without it answers 503 and the card hides the entry.
+   */
+  webLogin?: {
+    start(panel: TraePanel): Promise<WebLoginStartResult>
+    poll(panel: TraePanel, loginId: string): WebLoginPollResult
+    cancel(panel: TraePanel, loginId: string): { done: true }
+  }
 }
 
 /**
@@ -1427,6 +1439,9 @@ export function registerTraeUsageRoute(ctx: Context, deps: TraeUsageRouteOptions
                   ...credential.refreshExpiresAtMs === undefined ? {} : { refreshExpiresAt: Math.floor(credential.refreshExpiresAtMs / 1000) },
                   host: credential.host,
                   ...credential.userRegion === undefined ? {} : { userRegion: credential.userRegion },
+                  ...credential.deviceId === undefined ? {} : { deviceId: credential.deviceId },
+                  ...credential.machineId === undefined ? {} : { machineId: credential.machineId },
+                  ...credential.deviceKeyPair === undefined ? {} : { deviceKeyPair: credential.deviceKeyPair },
                 },
                 account: {
                   userId: credential.userId,
@@ -1454,6 +1469,37 @@ export function registerTraeUsageRoute(ctx: Context, deps: TraeUsageRouteOptions
           json(res, 200, { imported, skipped })
         } catch (error: unknown) {
           json(res, 400, { error: safeMessage(error) })
+        }
+      },
+    })
+    /**
+     * Browser sign-in: the authorization page runs in the user's browser and
+     * returns to a loopback listener this Host opened. `start` returns only the
+     * URL; `poll` only the account name/id once done. Token material stays on
+     * the Host side and never crosses this route.
+     */
+    const disposeWebLogin = ctx.webServer.register({
+      kind: 'exact',
+      path: TRAE_WEB_LOGIN_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.webLogin === undefined) return json(res, 503, { error: 'web login unavailable' })
+        const panel = requestRegion(req, res)
+        if (panel === undefined) return
+        const action = webLoginActionOf(req.url ?? '')
+        if (action === undefined) return json(res, 400, { error: 'unknown login action' })
+        try {
+          if (action === 'start') {
+            return json(res, 200, await deps.webLogin.start(panel))
+          }
+          const body = await readTransferBody(req)
+          const loginId = typeof body['loginId'] === 'string' ? body['loginId'] : ''
+          if (loginId === '') return json(res, 400, { error: 'loginId is required' })
+          if (action === 'cancel') return json(res, 200, deps.webLogin.cancel(panel, loginId))
+          return json(res, 200, deps.webLogin.poll(panel, loginId))
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
         }
       },
     })
@@ -1796,6 +1842,7 @@ export function registerTraeUsageRoute(ctx: Context, deps: TraeUsageRouteOptions
       disposeRefresh()
       disposeTransfer()
       disposeModelsTest()
+      disposeWebLogin()
       disposeAccounts()
       disposeAccountCredits()
       disposeAccountStatus()

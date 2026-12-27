@@ -19,6 +19,7 @@ import { readAutoCheckin, writeAutoCheckin } from './auto-checkin-store.ts'
  *   comments and pinned in tests; that is compile-time learning, which is a
  *   different thing from the runtime interoperation this module refuses.
  */
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-settings'
@@ -46,7 +47,7 @@ import { piAiRuntimeInfo } from './pi-ai-runtime.ts'
 import type { TraeActivityDiscount } from './promo.ts'
 import { applyImageSelection, applyUnreachableVerdict, deriveCatalog, discoveredCatalog, displayedCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, fallbackModelsFor, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeModelInfo } from './catalog.ts'
 import { refreshTraeCredential, type TraeRefreshDevice } from './refresh.ts'
-import { checkinDeviceIdOf, checkinRetryDeviceIdOf, readTraeIdentity, resolveTraeIdentity, type TraeIdentity } from './identity.ts'
+import { checkinDeviceIdOf, checkinRetryDeviceIdOf, credentialIdentityOf, readTraeIdentity, resolveTraeIdentity, type TraeIdentity } from './identity.ts'
 import { traeStorageCandidates, type TraeEdition } from './paths.ts'
 import { orderTraeModels } from './model-order.ts'
 import { panelOfProvider, providerOfPanel, regionOfCredential, regionOfEdition, regionOfHost, regionOfPanel, regionOfUserRegion, REGION_GATEWAYS, TRAE_ENTERPRISE_HOST, TRAE_PANELS, type TraePanel, type TraeRegion, type TraeRegionGateways } from './region.ts'
@@ -62,14 +63,16 @@ import { TraeSoloRemoteCatalogClient } from './solo-remote.ts'
 import { TraeRawChatUpstreamClient } from './raw-upstream.ts'
 import { createTraeRawGateway } from './raw-gateway.ts'
 import { resolveTraeRawRuntime } from './raw-resolver.ts'
+import { TraeWebLoginManager } from './web-login.ts'
+import { applyNative } from './native.ts'
 import type { TraeRawDiagnostic } from './raw-diagnostic.ts'
 import { TraeDelegatingUpstreamClient } from './delegating-upstream.ts'
 import { MAX_PROBE_INPUT_TOKENS, probeBody, probeModelsSequentially, probeOneModel } from './model-probe.ts'
 import { TraeUsageClient } from './usage.ts'
-import { registerTraeUsageRoute, toCheckin, toCredits, type TraePoolCheckinState, type TraePoolDeps } from './web-status.ts'
+import { registerTraeUsageRoute, toCheckin, toCredits, type TraePoolCheckinState, type TraePoolDeps, type TraeUsageRouteOptions } from './web-status.ts'
 import type { TraePoolPreferences, TraeRefreshIntervalMinutes } from './status-paths.ts'
-import { poolAutoSelectionEnabled, billableMembers, effectiveMembersOf, pickAccount, poolCreditsOf, poolKeyOfPanel, rankPool, resolveTargetModel } from './account-pool.ts'
-import type { TraePoolCredits, TraePoolMember, TraePoolOutcome, TraePoolProbe } from './account-pool.ts'
+import { poolAutoSelectionEnabled, billableMembers, effectiveMembersOf, pickAccount, poolCreditsOf, poolKeyOfPanel, poolOutcomeForFailure, rankPool, resolveTargetModel } from './account-pool.ts'
+import type { TraePoolCredits, TraePoolMember, TraePoolProbe } from './account-pool.ts'
 import { checkinAllAccounts, probeUpdatesOf, testAllAccounts, type TraePoolRunnerDeps } from './account-pool-run.ts'
 import type { TraePoolCheckinRow, TraePoolTestRow } from './account-pool-run.ts'
 import { dropTraePoolProbe, readTraePoolProbes, writeTraePoolProbes } from './account-pool-store.ts'
@@ -121,7 +124,7 @@ export {
 } from './region.ts'
 export { applyContextBudgets, applyImageSelection, applyUnreachableVerdict, deriveCatalog, discoveredCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, FALLBACK_TRAE_MODELS_AI, fallbackModelsFor, isPromotableWireModel, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeContextBudget, type TraeInputModality, type TraeModelInfo, type TraeWireModel } from './catalog.ts'
 export { decryptTraeStorageValue, parseTraeAuthValue, parseTraeStorageDocument } from './decrypt.ts'
-export { identityHeaders, pickTraeStorageIdentity, readTraeCliIdentity, readTraeIdentity, resolveTraeIdentity, type TraeIdentity } from './identity.ts'
+export { credentialIdentityOf, identityHeaders, pickTraeStorageIdentity, readTraeCliIdentity, readTraeIdentity, resolveTraeIdentity, type TraeIdentity } from './identity.ts'
 export { parseObservedModelConfig, type TraeObservedModelConfig } from './model-config.ts'
 export { parseTraeCachedModel, readTraeCachedModel, traeStateDatabaseCandidates, TRAE_STATE_DB_FILENAME, type TraeCachedModelConfig } from './model-cache.ts'
 export { parseTraeModelExtraConfigLogLine, parseTraeRawChatBehaviorConfig, type TraeRawChatBehaviorConfig } from './model-extra-config.ts'
@@ -769,28 +772,11 @@ const CHECKIN_BUSY_RETRY_GAP_MS = 5_000
 const CHECKIN_CACHE_MS = 10 * 60_000
 
 /**
- * What ONE failed real request means for the account that served it (issue #44).
- *
- * The shim only reports account-scoped kinds here, so this table never has to
- * interpret `not_found` (a model the account cannot see) or `client` (our own bad
- * body) — both would exclude a healthy account for good over something that is
- * not about the account at all.
- *
- * `credential-rejected` is the one permanent entry, and deliberately so: a 401
- * from the chat gateway means the stored token cannot be refreshed into one that
- * works, and the honest recovery is a re-login (which the card offers), not a
- * silent retry every half hour.
- */
-const POOL_OUTCOME_BY_KIND: Readonly<Record<TraeUpstreamErrorKind, TraePoolOutcome>> = {
-  authentication: 'credential-rejected',
-  hard_credit: 'out-of-credit',
-  soft_rate: 'rate-limited',
-  server: 'unavailable',
-  not_found: 'not-found',
-  client: 'failed',
-  unsupported: 'failed',
-  unconfigured: 'failed',
-}
+ * Live-request pool outcomes are mapped by `poolOutcomeForFailure(kind, message)`:
+ * `4011 access_rejected` NEVER maps to the permanent `credential-rejected`
+ * state, even when misclassified upstream as `authentication`. */
+
+
 
 /**
  * One region's complete runtime stack: its own credential store, model
@@ -877,8 +863,12 @@ interface TraeRegionStack {
    * resolve ids exactly as a real chat would.
    */
   wireResolver: (displayId: string) => TraeWireTarget | undefined
-  /** This region's best-effort device identity (the shared `x-device-id`). */
-  identity: () => Promise<TraeIdentity>
+  /**
+   * This region's best-effort device identity (the shared `x-device-id`).
+   * Receives the credential being served: a browser-signed-in account carries
+   * its own device and must use it rather than the installation's.
+   */
+  identity: (credential?: TraeCredential) => Promise<TraeIdentity>
   /** The route this panel's primary provider bills through. */
   routeOf: (provider: string) => TraeChatRoute
 }
@@ -903,6 +893,7 @@ export function apply(ctx: Context, config: Config): void {
    * `glm-5.3`) and must never be served — even from a stale saved
    * `lastCatalog` / `models` / `enabledModelIds` that still lists it.
    */
+  let shim: TraeShim
   const discoveryGenerations = new Map<TraePanel, number>()
   for (const panel of TRAE_PANELS) discoveryGenerations.set(panel, 0)
   class TraeStaleDiscoveryError extends Error {
@@ -1117,9 +1108,13 @@ export function apply(ctx: Context, config: Config): void {
      * narrowed to THIS region's editions, so the CN stack can never read an
      * international install's identity (and vice versa).
      */
-    const identity = async () => {
+    const identity = async (credential?: TraeCredential): Promise<TraeIdentity> => {
+      if (credential !== undefined) {
+        const own = credentialIdentityOf(credential)
+        if (own !== undefined) return own
+      }
       let preferred: TraeEdition | undefined
-      try { preferred = (await store.current())?.edition } catch { /* fall through to every candidate */ }
+      try { preferred = credential?.edition ?? (await store.current())?.edition } catch { /* fall through to every candidate */ }
       // `authFile` and `edition` are volatile on the 0.1.7 line, so the raw
       // config value is a `{get(): T}` live reference: reading it directly
       // would make the storage path an object and the edition a truthy non-enum
@@ -1153,9 +1148,9 @@ export function apply(ctx: Context, config: Config): void {
      * degrades to the superseded contract instead of sending an unsigned
      * request the server answers with `20405 Device proof required`.
      */
-    const refreshDeviceSafe = async (): Promise<TraeRefreshDevice | undefined> => {
+    const refreshDeviceSafe = async (credential?: TraeCredential): Promise<TraeRefreshDevice | undefined> => {
       try {
-        const value = await identity()
+        const value = await identity(credential)
         return {
           deviceId: value.deviceId,
           machineId: value.machineId,
@@ -1184,7 +1179,7 @@ export function apply(ctx: Context, config: Config): void {
       // The refresh callback resolves the device identity lazily so an
       // international SOLO account refreshes with its own installation's
       // machine/device ids (the official client sends a DeviceInfo body there).
-      refresh: async credential => refreshTraeCredential(credential, undefined, await refreshDeviceSafe()),
+      refresh: async credential => refreshTraeCredential(credential, undefined, await refreshDeviceSafe(credential)),
     })
     // No baseUrl: the chat gateway follows the selected credential's region
     // (`trae-api-cn.mchost.guru` for CN, `coresg-normal.trae.ai` for ai).
@@ -1328,7 +1323,7 @@ export function apply(ctx: Context, config: Config): void {
       routeClients[provider] = { provider, route, client, upstream: delegating, secret: '' }
       shimRoutes.push({ label: route, client: delegating, pool: poolShimHooksOf(panel) })
     }
-    const shim = createTraeShim({ catalog, routes: shimRoutes, logger: ctx.logger })
+    shim = createTraeShim({ catalog, routes: shimRoutes, logger: ctx.logger })
     for (const entry of Object.values(routeClients)) entry.secret = shim.tokenOf(entry.route)
     /**
      * The region's PRIMARY provider plumbing, used by region-wide paths that
@@ -1350,7 +1345,7 @@ export function apply(ctx: Context, config: Config): void {
           const resolved = await resolveTraeRawRuntime(store, probeModel)
           const rawClient = new TraeRawChatUpstreamClient({
             credential: () => store.resolve(),
-            identity: async () => resolved.identity,
+            identity: async credential => credential === undefined ? resolved.identity : await identity(credential),
             config: { model: resolved.runtime.modelName, configName: resolved.runtime.configName, passBackReasoning: true, runtime: resolved.runtime },
           })
           const gateway = createTraeRawGateway({
@@ -1395,7 +1390,7 @@ export function apply(ctx: Context, config: Config): void {
       // token a second time on every check-in read.
       deviceId: async () => {
         const credential = await store.current()
-        return credential === undefined ? (await identity()).deviceId : await checkinDeviceIdFor(panel, credential, identity)
+        return credential === undefined ? (await identity()).deviceId : await checkinDeviceIdFor(panel, credential, value => identity(value))
       },
     })
 
@@ -1447,7 +1442,7 @@ export function apply(ctx: Context, config: Config): void {
               credential: async () => credential,
               deviceId: async () => {
                 const value = await credential
-                return value === undefined ? (await identity()).deviceId : await checkinDeviceIdFor(panel, value, identity)
+                return value === undefined ? (await identity()).deviceId : await checkinDeviceIdFor(panel, value, credential => identity(credential))
               },
             })
           })()
@@ -1475,7 +1470,7 @@ export function apply(ctx: Context, config: Config): void {
               credential: async () => credential,
               deviceId: async () => {
                 const value = await credential
-                return value === undefined ? (await identity()).deviceId : await checkinDeviceIdFor(panel, value, identity)
+                return value === undefined ? (await identity()).deviceId : await checkinDeviceIdFor(panel, value, credential => identity(credential))
               },
             })
           })()
@@ -1706,11 +1701,11 @@ export function apply(ctx: Context, config: Config): void {
   const checkinDeviceIdFor = async (
     panel: TraePanel,
     credential: TraeCredential,
-    base: () => Promise<TraeIdentity>,
+    base: (credential?: TraeCredential) => Promise<TraeIdentity>,
     attempt = 0,
     round = 0,
   ): Promise<string> => {
-    const value = await base()
+    const value = await base(credential)
     if (poolPreferencesOf(panel).perAccountCheckinDevice !== true) return value.deviceId
     const accountId = traeAccountId(credential)
     // Attempt 0 is the day's stable id. A busy retry has to present a DIFFERENT
@@ -1967,7 +1962,7 @@ export function apply(ctx: Context, config: Config): void {
         if (credential === undefined) throw new Error(`no stored credential for account ${accountId}`)
         return credential
       },
-      identity: () => stack.identity(),
+      identity: credential => stack.identity(credential),
       route: stack.routeOf(providerOfPanel(panel)),
       agentV3: panel === 'cn',
       log: (message, detail) => ctx.logger.warn(message, detail),
@@ -1988,7 +1983,7 @@ export function apply(ctx: Context, config: Config): void {
     kind: TraeUpstreamErrorKind,
     message: string,
   ): Promise<void> {
-    const outcome = POOL_OUTCOME_BY_KIND[kind]
+    const outcome = poolOutcomeForFailure(kind, message)
     if (outcome === undefined) return
     await writeTraePoolProbes(poolKeyOfPanel(panel), {
       [accountId]: { outcome, atMs: Date.now(), source: 'live-request', message: `${kind}: ${message}` },
@@ -2063,7 +2058,7 @@ export function apply(ctx: Context, config: Config): void {
           if (credential === undefined) throw new Error(`no stored credential for account ${accountId}`)
           return credential
         },
-        identity: () => stack.identity(),
+        identity: credential => stack.identity(credential),
         route: stack.routeOf(providerOfPanel(panel)),
         agentV3: panel === 'cn',
         log: (message, detail) => ctx.logger.warn(message, detail),
@@ -2080,14 +2075,14 @@ export function apply(ctx: Context, config: Config): void {
       checkinStatusOf: async credential => {
         const client = new TraeUsageClient({
           credential: async () => credential,
-          deviceId: () => checkinDeviceIdFor(panel, credential, () => stacks[panel].identity()),
+          deviceId: () => checkinDeviceIdFor(panel, credential, value => stacks[panel].identity(value)),
         })
         return client.checkinStatus()
       },
       claimCheckinOf: async (credential, attempt = 0, round = checkinRound) => {
         const client = new TraeUsageClient({
           credential: async () => credential,
-          deviceId: () => checkinDeviceIdFor(panel, credential, () => stacks[panel].identity(), attempt, round),
+          deviceId: () => checkinDeviceIdFor(panel, credential, value => stacks[panel].identity(value), attempt, round),
         })
         return client.claimCheckin()
       },
@@ -2150,7 +2145,7 @@ export function apply(ctx: Context, config: Config): void {
           if (credential === undefined) continue
           const client = new TraeUsageClient({
             credential: async () => credential,
-            deviceId: () => checkinDeviceIdFor(stored, credential, () => stacks[stored].identity()),
+            deviceId: () => checkinDeviceIdFor(stored, credential, value => stacks[stored].identity(value)),
           })
           try {
             const status = await client.checkinStatus()
@@ -2204,10 +2199,43 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
+  // The Trae authorization page redirects the browser back to our callback
+  // with `Origin: https://www.trae.cn` (or Doubao/Feishu/SSO for enterprise).
+  // `webserver/authorize` runs `isTrustedRequest` BEFORE checking `auth:
+  // 'anonymous'`, so a route registration alone answers 403 `forbidden`.
+  // Follow the host's own `dsh-deepseek-account` OAuth pattern: intercept the
+  // callback on `webserver/request` (before admission) and answer it without
+  // calling next(). The path is exactly `/authorize` because the Trae
+  // authorization page validates `auth_callback_url` against
+  // `/^http:\/\/127\.0\.0\.1:(\d+)\/authorize$/` and fails locally on any
+  // other path (observed in its async authorization page bundle).
+  const callbackHandlers = new Map<string, (req: IncomingMessage, res: ServerResponse) => void>()
+  ctx.on('webserver/request', async (req: IncomingMessage, res: ServerResponse, next: () => Promise<void>): Promise<void> => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (url.pathname !== '/authorize') return next()
+    const handler = callbackHandlers.get('/authorize')
+    if (handler === undefined) return next()
+    handler(req, res)
+  })
+  const registerCallback = (path: string, handler: (req: IncomingMessage, res: ServerResponse) => void): (() => void) => {
+    callbackHandlers.set(path, handler)
+    return () => { callbackHandlers.delete(path) }
+  }
+
   // Same-origin routes backing the card. Each request names the region whose
   // tab it belongs to; the region-scoped accessors below then read (and the
   // save writes back into) that region's own slot.
-  ctx.inject(['webServer'], (webCtx) => registerTraeUsageRoute(webCtx, {
+  // Callback hosted on the DSH webServer so the phone's browser can reach it
+  // at the same 127.0.0.1:3080 origin; an ephemeral port is unreachable on
+  // Android. Route auth is "anonymous" and gated by the loginId in the path,
+  // so no DSH browser session cookie is needed on the external callback tab.
+  const webLogin = new TraeWebLoginManager({
+    store: panel => stacks[panel].store,
+    ...registerCallback === undefined ? {} : { registerCallback },
+  })
+  ctx.effect(() => () => { webLogin.dispose() })
+
+  const nativeUsageDeps: TraeUsageRouteOptions = {
     autoCheckinProgress: readAutoCheckin,
     store: panel => stacks[panel].store,
     client: panel => stacks[panel].usageClient,
@@ -2227,6 +2255,11 @@ export function apply(ctx: Context, config: Config): void {
       return stacks[panel].probeModels(ids)
     },
     rawDiagnostic: panel => stacks[panel].rawDiagnostic(),
+    webLogin: {
+      start: panel => webLogin.start(panel),
+      poll: (panel, loginId) => webLogin.poll(panel, loginId),
+      cancel: (panel, loginId) => webLogin.cancel(panel, loginId),
+    },
     // CN credit balance of an account that is NOT the bound one, read through a
     // throwaway client so the store's selection (and every in-flight chat
     // request using it) is left alone (issue #25).
@@ -2288,7 +2321,8 @@ export function apply(ctx: Context, config: Config): void {
       testOne: (panel, accountId) => poolDepsOf(panel).testOne?.(panel, accountId) ?? Promise.resolve(undefined),
       removeOne: (panel, accountId) => poolDepsOf(panel).removeOne?.(panel, accountId) ?? Promise.resolve(false),
     },
-  }))
+  }
+  ctx.inject(['webServer'], (webCtx) => registerTraeUsageRoute(webCtx, nativeUsageDeps))
 
   /**
    * Live registration handles per region, filled once the shim is listening.
@@ -2538,9 +2572,10 @@ export function apply(ctx: Context, config: Config): void {
         for (const panel of drawImagePanelsOf(current())) {
           const stack = stacks[panel]
           try {
+            const credential = await stack.store.resolve()
             return {
-              credential: await stack.store.resolve(),
-              identity: await stack.identity(),
+              credential,
+              identity: await stack.identity(credential),
               baseUrl: REGION_GATEWAYS[stack.region].chat,
             }
           } catch {
@@ -2863,4 +2898,14 @@ export function apply(ctx: Context, config: Config): void {
   }).catch((error: unknown) => {
     ctx.logger.error('dsh-connect-trae: loopback shim failed; providers not registered', error)
   })
+
+  // dsh-go native surface (status strip + usage panel), active only when the
+  // host provides the `dshGo` bridge service. Uses the same `traeWebUsage`
+  // builder as the web card directly in-process, since the native bridge has
+  // no DSH browser-session cookie to pass HTTP admission.
+  applyNative(ctx, {
+    usage: () => nativeUsageDeps,
+    ...nativeUsageDeps.webLogin === undefined ? {} : { webLogin: nativeUsageDeps.webLogin },
+  })
+
 }

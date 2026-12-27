@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { TraeCatalog } from '../src/catalog.ts'
 import { createTraeShim, type TraeShim } from '../src/shim.ts'
 import { TraeStreamFailure } from '../src/upstream.ts'
+import { isQuotaExceededError } from '@deepseek-ai/dsh-llm'
 import type { TraeUpstreamClient } from '../src/upstream.ts'
 
 const cleanup: TraeShim[] = []
@@ -193,5 +194,41 @@ describe('Trae loopback shim', () => {
       body: '{}',
     })
     expect(response.body).not.toContain('"error":')
+  })
+
+  it('writes HTTP 429 with rate_limit code for a 403+4011 upstream refusal so the kernel sees RATE_LIMIT', async () => {
+    const upstream: TraeUpstreamClient = {
+      async chatStream() {
+        return {
+          ok: false as const,
+          status: 429,
+          kind: 'soft_rate' as const,
+          message: '{"code":4011,"message":"access_rejected [U002]"} (rate-limited on this channel, HTTP 429)',
+        }
+      },
+    }
+    const shim = createTraeShim({
+      catalog: new TraeCatalog(),
+      client: upstream,
+    })
+    await shim.ready
+    try {
+      const response = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${shim.token()}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'demo', messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      expect(response.status).toBe(429)
+      const body = await response.json() as { error: { code: string, type: string, message: string } }
+      expect(body.error.code).toBe('rate_limit')
+      expect(body.error.type).toBe('soft_rate')
+      // Kernel classifyPiAiError: statusSource must not contain 401/403, and
+      // text must match /rate.?limit/i (via code `rate_limit` or message).
+      expect(/\b(?:401|403)\b/.test(String(response.status))).toBe(false)
+      expect(isQuotaExceededError(`${body.error.type} ${body.error.code} ${body.error.message}`)).toBe(false)
+      expect(/rate.?limit/i.test(`${body.error.type} ${body.error.code} ${body.error.message}`)).toBe(true)
+    } finally {
+      await shim.close()
+    }
   })
 })

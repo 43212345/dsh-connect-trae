@@ -14,6 +14,7 @@ import {
 import { traeStorageCandidates, type TraeCredentialSource, type TraeEdition, type TraeStorageCandidate } from './paths.ts'
 import { assertSupportedRegion, isSupportedRegion, regionOfCredential, regionOfEdition, TraeUnsupportedRegionError, type TraeRegion, type TraeServiceRegion } from './region.ts'
 import { probeRunningTraeApps, type RunningProbe } from './trae-process.ts'
+import type { TraeDeviceKeyPair } from './identity.ts'
 
 export interface TraeCredential {
   accessToken: string
@@ -42,6 +43,16 @@ export interface TraeCredential {
   userRegion?: string
   /** Trae CN account fusion metadata; old/new UID logins are one account. */
   uidFusionInfo?: TraeUidFusionInfo
+  /**
+   * Device identity carried by a credential that has NO desktop install behind
+   * it (a browser sign-in). The plugin's normal requests and the device-bound
+   * refresh contract read `x-device-id` / `DeviceInfo` from an installation;
+   * a web-signed-in account has to bring its own device with it, or the token
+   * cannot be renewed on a machine with no Trae app.
+   */
+  deviceId?: string
+  machineId?: string
+  deviceKeyPair?: TraeDeviceKeyPair
   expiresAtMs: number
   refreshExpiresAtMs?: number
   edition: TraeEdition
@@ -104,6 +115,30 @@ export interface TraeCredentialStoreOptions {
    * tests never depend on the machine they run on; defaults to the real probe.
    */
   runningApps?: RunningProbe
+}
+
+/** Device fields a credential may carry for a browser sign-in. */
+export type TraeCredentialDevice = Pick<TraeCredential, 'deviceId' | 'machineId' | 'deviceKeyPair'>
+
+/** Read the optional device identity out of one credential-shaped record. */
+export function credentialDeviceOf(value: unknown): TraeCredentialDevice {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  const record = value as Record<string, unknown>
+  const deviceId = optionalString(record['deviceId'])
+  const machineId = optionalString(record['machineId'])
+  const rawPair = record['deviceKeyPair']
+  let deviceKeyPair: TraeDeviceKeyPair | undefined
+  if (typeof rawPair === 'object' && rawPair !== null && !Array.isArray(rawPair)) {
+    const pair = rawPair as Record<string, unknown>
+    const privateKeyPEM = optionalString(pair['privateKeyPEM'])
+    const publicKeyPEM = optionalString(pair['publicKeyPEM'])
+    if (privateKeyPEM !== undefined && publicKeyPEM !== undefined) deviceKeyPair = { privateKeyPEM, publicKeyPEM }
+  }
+  return {
+    ...deviceId === undefined ? {} : { deviceId },
+    ...machineId === undefined ? {} : { machineId },
+    ...deviceKeyPair === undefined ? {} : { deviceKeyPair },
+  }
 }
 
 export interface TraeAccountChoice {
@@ -327,6 +362,7 @@ export function normalizeTraeCredential(raw: unknown, edition: TraeEdition, sour
     : undefined
   const accountName = optionalString(account?.['username'])
   const uidFusionInfo = normalizeTraeUidFusionInfo(value['uidFusionInfo'])
+  const device = credentialDeviceOf(value)
   // `tenant_id` is a number or a string depending on the client that wrote it.
   const tenantId = optionalString(account?.['tenant_id']) ?? (typeof account?.['tenant_id'] === 'number' ? String(account['tenant_id']) : undefined)
   return {
@@ -338,6 +374,7 @@ export function normalizeTraeCredential(raw: unknown, edition: TraeEdition, sour
     host: hostOfCredential(value, account),
     ...userRegion === undefined ? {} : { userRegion },
     ...uidFusionInfo === undefined ? {} : { uidFusionInfo },
+    ...device,
     expiresAtMs,
     ...refreshExpiresAtMs === undefined ? {} : { refreshExpiresAtMs },
     edition,
@@ -477,6 +514,7 @@ function credentialOfStored(stored: unknown): TraeCredential | undefined {
     token: record['accessToken'], refreshToken: record['refreshToken'], userId: record['userId'], host: record['host'],
     userRegion: record['userRegion'],
     uidFusionInfo: record['uidFusionInfo'],
+    deviceId: record['deviceId'], machineId: record['machineId'], deviceKeyPair: record['deviceKeyPair'],
     account: record['accountName'] === undefined && record['tenantId'] === undefined
       ? undefined
       : { ...record['accountName'] === undefined ? {} : { username: record['accountName'] }, ...record['tenantId'] === undefined ? {} : { tenant_id: record['tenantId'] } },

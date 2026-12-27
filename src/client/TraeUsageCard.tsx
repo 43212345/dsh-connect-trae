@@ -2228,6 +2228,22 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
             const fresh = await refreshUsage(activeRegion)
             if (fresh !== undefined) setStatusByRegion(current => ({ ...current, [activeRegion]: fresh }))
           }}
+          onWebLogin={async (accountId) => {
+            // Bind the account that just signed in, then re-read the region so
+            // its rows, credits and the serving badge update in place.
+            if (accountId !== '' && settingsScope?.getSnapshot().writable === true) {
+              const configured = configuredAccountsOf(settingsScope.getSnapshot().value)
+              if (configured[activeRegion] !== accountId) {
+                try {
+                  await writeSettingsField(settingsScope, 'accounts',
+                    { ...configured, [activeRegion]: accountId },
+                    readBack => configuredAccountsOf(readBack)[activeRegion] === accountId)
+                } catch { /* keep the login result visible; the user can bind from the row */ }
+              }
+            }
+            const fresh = await refreshUsage(activeRegion)
+            if (fresh !== undefined) setStatusByRegion(current => ({ ...current, [activeRegion]: fresh }))
+          }}
           poolDetails={poolDetails}
           poolClaims={status.status === 'signed-in' && status.pool?.checkinSupported === true
             ? Object.fromEntries(status.accounts.map(account =>

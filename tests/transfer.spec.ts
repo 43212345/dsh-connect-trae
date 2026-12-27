@@ -287,6 +287,32 @@ describe('export → import round-trip (pins the millisecond unit boundary)', ()
     expect(record.uidFusionInfo).toEqual(uidFusionInfo)
     expect(credentialOfTransferRecord(record)).toMatchObject({ userId: 'demo-old-user', uidFusionInfo })
   })
+
+  it('preserves a browser-signed-in device through auth_raw across export and import', () => {
+    const deviceKeyPair = {
+      publicKeyPEM: '-----BEGIN PUBLIC KEY-----\ndemo-public\n-----END PUBLIC KEY-----',
+      privateKeyPEM: '-----BEGIN PRIVATE KEY-----\ndemo-private\n-----END PRIVATE KEY-----',
+    }
+    const web: TraeCredential = {
+      accessToken: 'demo-token', refreshToken: 'demo-refresh', userId: 'demo-web-user', host: 'https://api.trae.cn',
+      expiresAtMs: Date.now() + 60_000, edition: 'cn', source: 'dsh',
+      deviceId: '1000000000000001', machineId: 'a'.repeat(32), deviceKeyPair,
+    }
+    const record = traeTransferRecordOf(web, {
+      auth: {
+        accessToken: web.accessToken,
+        host: web.host,
+        deviceId: web.deviceId,
+        machineId: web.machineId,
+        deviceKeyPair,
+      },
+      account: { username: web.accountName },
+    })
+    const restored = credentialOfTransferRecord(record)
+    expect(restored?.deviceId).toBe('1000000000000001')
+    expect(restored?.machineId).toBe('a'.repeat(32))
+    expect(restored?.deviceKeyPair).toEqual(deviceKeyPair)
+  })
 })
 
 describe('knownRegionOfCredential (positive-match classifier)', () => {

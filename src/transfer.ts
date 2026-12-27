@@ -20,7 +20,7 @@
  * @module dsh-connect-trae/transfer
  */
 
-import { normalizeTraeUidFusionInfo, traeAccountId, type TraeCredential, type TraeUidFusionInfo } from './auth.ts'
+import { credentialDeviceOf, normalizeTraeUidFusionInfo, traeAccountId, type TraeCredential, type TraeUidFusionInfo } from './auth.ts'
 import { regionOfHost, regionOfUserRegion, type TraeRegion, type TraeServiceRegion } from './region.ts'
 import type { TraeEdition } from './paths.ts'
 
@@ -216,6 +216,19 @@ function rawRoot(raw: unknown): Record<string, unknown> | undefined {
 }
 
 /**
+ * Browser sign-in device carried in `auth_raw.auth`, so an exported
+ * web-signed-in account can be imported on another machine and still renew.
+ */
+function deviceOfRaw(raw: unknown): Pick<TraeCredential, 'deviceId' | 'machineId' | 'deviceKeyPair'> {
+  const root = rawRoot(raw)
+  if (root === undefined) return {}
+  const auth = typeof root['auth'] === 'object' && root['auth'] !== null && !Array.isArray(root['auth'])
+    ? root['auth'] as Record<string, unknown>
+    : root
+  return credentialDeviceOf(auth)
+}
+
+/**
  * Edition derived from an imported record's `domain` host, positively.
  *
  * The shared transfer format has no edition field (only `domain`), so a
@@ -269,6 +282,7 @@ export function credentialOfTransferRecord(record: TraeTransferRecord): Omit<Tra
   const edition = editionOfDomain(host) ?? 'cn'
   const userRegion = userRegionOfRaw(record['auth_raw'])
   const uidFusionInfo = normalizeTraeUidFusionInfo(record['uidFusionInfo'])
+  const device = deviceOfRaw(record['auth_raw'])
   return {
     accessToken,
     ...refreshToken === '' ? {} : { refreshToken },
@@ -277,6 +291,7 @@ export function credentialOfTransferRecord(record: TraeTransferRecord): Omit<Tra
     host,
     ...userRegion === undefined ? {} : { userRegion },
     ...uidFusionInfo === undefined ? {} : { uidFusionInfo },
+    ...device,
     expiresAtMs,
     ...refreshExpiresAtMs === undefined ? {} : { refreshExpiresAtMs },
     edition,

@@ -32,6 +32,7 @@ import { IconStylePreference } from './plugin-icon.tsx'
 import { AccountPool } from './AccountPool.tsx'
 import type { TraePoolRowClaim, TraePoolRowDetail } from './AccountPool.tsx'
 import { AccountTransfer } from './AccountTransfer.tsx'
+import { WebLogin } from './WebLogin.tsx'
 import { dotStyle, formatDateTime, formatNumber, refreshTokenWarning } from './display.ts'
 import { expiryHeadlineKey, expiryNotice, expiryToneClass } from './expiry-ladder.ts'
 import type { TraeSettingsKey } from './locales.ts'
@@ -159,6 +160,11 @@ export interface TraeAccountPanelProps {
   onClaim(accountId: string): void
   /** Re-read this panel after import/export wrote a credential. */
   onTransferChanged(): void | Promise<unknown>
+  /**
+   * Browser sign-in completed: the Host stored a new credential copy. The card
+   * re-reads the region and binds the account.
+   */
+  onWebLogin?(accountId: string, accountName?: string): void | Promise<unknown>
 
   /** The pool document, when the Host serves one. */
   /**
@@ -268,7 +274,7 @@ export function TraeAccountPanel({
   sidebarPanelOn, sidebarPanelBusy, onToggleSidebarPanel,
   cacheUsageBackfillOn, onToggleCacheUsageBackfill,
   savingPreferences, creditsLabelId, creditsHintId,
-  rows, busy, rescanNote, onRescan, switchingAccount, onSwitchAccount, onClaim, onTransferChanged,
+  rows, busy, rescanNote, onRescan, switchingAccount, onSwitchAccount, onClaim, onTransferChanged, onWebLogin,
   poolDetails, poolClaims, models = [], deviceClaimed = false,
   onPoolChanged = () => {}, onPoolRefresh = () => {},
   creditsUnavailable, creditsExpiry, alternatives, onSwitchToAlternative,
@@ -601,6 +607,18 @@ export function TraeAccountPanel({
             onChanged={onTransferChanged}
           />
         </section>}
+
+      {/* Browser sign-in: rendered on BOTH sign-in states, outside the roster
+          branch and the pool branch on purpose — a machine with no Trae app is
+          exactly where it is the only way to add an account, and a pool user
+          must still be able to add one without leaving the account section. */}
+      <WebLogin
+        t={t}
+        region={panel}
+        onLoggedIn={async (accountId, accountName) => {
+          await onWebLogin?.(accountId, accountName)
+        }}
+      />
 
       {signedIn && creditsUnavailable === 'enterprise'
         ? <p className="dsm-trae-credits-unavailable" role="note">{t('row.enterpriseCreditsNotice')}</p>

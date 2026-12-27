@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.20.6 (2026-12-27)
+
+### Fixes
+
+#### CN 主对话接入官方 agent-v5 `generate` 通道，修复 4011 access_rejected [U002] 复发与 4026 压缩拒绝
+
+自 2026-12-26 起，Trae CN 对第三方请求形态在 `llm_utils_chat` 与 `create_agent_task` 上返回 `403 4011 access_rejected [U002]`；补足 `available_tool_list` 后仍需 `X-Helios` / `X-Medusa` 头，且上游随后进一步收紧。官方 3.4.44 客户端主对话走 `POST /api/agent/v5/generate`（masticate AES-256-GCM 加密体），同一账号实测 v5 返回 200（约 1.7 秒首包）。
+
+- 新增 `src/agent-v5.ts` 与内嵌模板 `src/agent-v5-template.ts`（协议形状参考 MIT 项目 `@magpie-community/opencode-trae-auth` 0.2.98，MIT 声明已加入 `THIRD_PARTY_NOTICES.md`）。CN 对话优先走 v5，仅在 404 或模型不在该 agent 提供（5900000）时回退既有 agent-v3 / legacy 通道；4011/429 如实归类限流且不重放。
+- 工具调用经 `ToolSearch` / `DeferExecuteTool` 在传输层内部续轮桥接，输出标准 OpenAI `tool_calls`。
+- 针对长上下文触发的流内 `4026 no consumed history prefix available for compaction`：请求前按 18 万 token 预算保留 system、首条任务与最新对话裁剪；若在尚未输出任何内容前收到 4026，自动以减半预算重发一次。
+- `agent-v3` 补充 `X-Helios` / `X-Medusa` 头，保留 4.20.2 的 16 槽位补齐。
+- 号池 `4011` 永不永久拉黑：`poolOutcomeForFailure` / `healPoolProbe` 在读写时把误记为 `credential-rejected` 的 4011 记录恢复为限流冷却，避免唯一账号被本地号池永久排除。
+
+### Features
+
+#### 网页登录（无 Trae 桌面端可授权）与 dsh-go 原生界面
+
+- 网页登录：`src/web-login.ts` + `/plugins/dsh-connect-trae/login`（start / poll / cancel）与 `/authorize` 回调拦截（兼容 Trae 授权页仅接受 `http://127.0.0.1:<port>/authorize` 的正则约束），设置卡片新增「网页登录」入口，支持设备绑定、区域/租户校验与自带设备身份续期；导入导出保留设备字段。
+- dsh-go 原生：新增 `dshGo` 清单、`src/native.ts` 与 `src/daily-usage.ts`，提供单胶囊 `trae-open`、状态条 `trae-state` 与 WorkBuddy 风格积分面板 `trae-main`（剩余积分、即将过期、今日已用本地账本与积分包明细），直接进程内调用 `traeWebUsage`。
+
 ## 4.20.5 (2026-12-27)
 
 ### Fixes

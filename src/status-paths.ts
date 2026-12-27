@@ -553,6 +553,28 @@ export function transferActionOf(url: string): TraeTransferAction | undefined {
   return value === 'export' || value === 'preview' || value === 'import' ? value : undefined
 }
 
+/**
+ * Plugin-owned browser sign-in endpoint: one route with an `action` query
+ * parameter (`start` | `poll` | `cancel`). `start` opens a loopback callback
+ * listener and returns the authorization URL; `poll` reports completion; the
+ * credential never crosses to the browser — only the account name and id.
+ */
+export const TRAE_WEB_LOGIN_PATH = '/plugins/dsh-connect-trae/login'
+/** The browser sign-in endpoint's steps. */
+export type TraeWebLoginAction = 'start' | 'poll' | 'cancel'
+/** Read the sign-in action off a request URL; unknown/absent means undefined. */
+export function webLoginActionOf(url: string): TraeWebLoginAction | undefined {
+  const at = url.indexOf('?')
+  if (at === -1) return undefined
+  const value = new URLSearchParams(url.slice(at + 1)).get('action')
+  return value === 'start' || value === 'poll' || value === 'cancel' ? value : undefined
+}
+
+/** Address one panel's browser sign-in route with its step. */
+export function withTraeWebLoginAction(path: string, panel: TraePanel, action: TraeWebLoginAction): string {
+  return `${path}?${TRAE_REGION_PARAM}=${panel}&action=${action}`
+}
+
 /** Query parameter naming the region a card request addresses. */
 export const TRAE_REGION_PARAM = 'region'
 

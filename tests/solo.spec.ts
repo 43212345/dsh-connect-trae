@@ -28,6 +28,25 @@ describe('Trae SOLO protocol', () => {
     expect(retryBody['function']).toBe('solo_work_lite')
   })
 
+  it('does not misclassify HTTP 403 code 4011 access_rejected as authentication', async () => {
+    const fetchImpl = vi.fn(async () => new Response(
+      JSON.stringify({ code: 4011, message: 'access_rejected [U002]' }),
+      { status: 403, headers: { 'content-type': 'application/json' } },
+    ))
+    const cnCred: TraeCredential = { ...credential, edition: 'cn', host: 'https://api.trae.cn', userRegion: 'CN' }
+    const cnIdent: TraeIdentity = { ...identity, edition: 'cn' }
+    const client = new TraeSoloUpstreamClient({ credential: async () => cnCred, identity: async () => cnIdent, fetchImpl })
+    const result = await client.chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'ping' }],
+    }))
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.kind).not.toBe('authentication')
+      expect(result.status).toBe(429)
+      expect(result.kind).toBe('soft_rate')
+    }
+  })
+
   it('does not apply the international lite fallback to CN', async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ code: 1005, message: 'paid plan required' }), {
       status: 402, headers: { 'content-type': 'application/json' },

@@ -145,8 +145,21 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload)
 }
 
+/**
+ * Code sent in the OpenAI error envelope for a failure kind.
+ *
+ * `soft_rate` must be spelled `rate_limit` (not `soft_rate`): the kernel's
+ * `classifyPiAiError` matches `/rate.?limit/i` on `type + code + message` to
+ * produce `RATE_LIMIT`. Without that substring an upstream 429 whose text is
+ * `access_rejected [U002]` carries no rate-limit words and is classified as a
+ * generic provider error, losing cross-provider failover.
+ */
+function hostCodeForKind(kind: string): string {
+  return kind === 'soft_rate' ? 'rate_limit' : kind
+}
+
 function writeError(res: ServerResponse, status: number, kind: string, message: string): void {
-  writeJson(res, status, { error: { message, type: kind, code: kind } })
+  writeJson(res, status, { error: { message, type: kind, code: hostCodeForKind(kind) } })
 }
 
 /**
@@ -167,7 +180,7 @@ function writeStreamError(res: ServerResponse, failure: TraeStreamFailure): void
     error: {
       message: failure.message,
       type: failure.kind,
-      code: failure.kind,
+      code: hostCodeForKind(failure.kind),
       ...failure.traeCode === undefined ? {} : { trae_code: failure.traeCode },
     },
   })

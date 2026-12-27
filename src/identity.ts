@@ -42,6 +42,35 @@ export interface TraeIdentity {
   platform: NodeJS.Platform
 }
 
+/**
+ * Device identity carried by a browser-signed-in credential.
+ *
+ * Such an account has no `storage.json` behind it, so its device was created
+ * at sign-in and stored beside the token. Returns undefined for an ordinary
+ * desktop/CLI credential (no device fields), letting callers fall back to the
+ * installation identity they already resolve.
+ */
+export function credentialIdentityOf(
+  credential: { edition: TraeEdition; deviceId?: string; machineId?: string; deviceKeyPair?: TraeDeviceKeyPair },
+): TraeIdentity | undefined {
+  const deviceId = credential.deviceId?.trim() ?? ''
+  const machineId = credential.machineId?.trim() ?? ''
+  if (deviceId === '' || machineId === '') return undefined
+  return {
+    edition: credential.edition,
+    deviceId,
+    machineId,
+    platform: 'win32',
+    // The client version the browser sign-in presented to the authorization
+    // page (CN IDE / international IDE), so later requests name the same app.
+    appVersion: credential.edition === 'sg' || credential.edition === 'solo-sg' ? '3.5.51' : '3.4.38',
+    deviceBrand: 'ASUS TUF Gaming A15 FA507RM_FA507RM',
+    deviceCpu: 'AMD',
+    osVersion: 'Windows 10 Pro',
+    ...credential.deviceKeyPair === undefined ? {} : { deviceKeyPair: credential.deviceKeyPair },
+  }
+}
+
 function nonEmpty(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 }

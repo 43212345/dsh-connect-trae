@@ -999,6 +999,25 @@ export const TRAE_CARD_CSS = `
 .dsm-trae-section-title{margin:0;font-size:15px;font-weight:600;line-height:22px}
 .dsm-trae-section-desc{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#999)}
 .dsm-trae-panel-icon{display:block;border-radius:4px;flex:none}
+/* Browser sign-in: a sub-block of the accounts section, one resting row plus an
+   inline dialog. Same visual language as the transfer block above it. */
+.dsm-trae-weblogin{margin-top:12px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}
+.dsm-trae-weblogin-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.dsm-trae-weblogin-row>button{flex:none;white-space:nowrap}
+.dsm-trae-weblogin-title{margin:0;font-size:12px;font-weight:600;line-height:18px;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dsm-trae-weblogin-hint{margin:3px 0 0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#9aa0a8)}
+.dsm-trae-weblogin-dialog{
+  margin-top:8px;padding:10px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));
+  border-radius:8px;font-size:12px;line-height:18px;
+}
+.dsm-trae-weblogin-dialog>p{margin:0 0 6px}
+.dsm-trae-weblogin-url{word-break:break-all;overflow-wrap:anywhere}
+.dsm-trae-weblogin-url a{color:var(--dsw-alias-brand-primary,#5686fe);text-decoration:none}
+.dsm-trae-weblogin-url a:hover{text-decoration:underline}
+.dsm-trae-weblogin-status{margin:6px 0 0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,GrayText)}
+.dsm-trae-weblogin-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.dsm-trae-weblogin-ok{color:var(--dsw-alias-state-success-primary,#16a34a)}
+.dsm-trae-weblogin-error{color:var(--dsw-alias-state-error-primary,#dc2626)}
 ` + seriesLayoutCss('trae')
 
 
